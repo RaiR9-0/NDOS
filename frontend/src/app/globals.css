@@ -1,0 +1,36 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --ndos-bg:       #020617;
+  --ndos-surface:  #0f172a;
+  --ndos-surface2: #1e293b;
+  --ndos-border:   #334155;
+  --ndos-text:     #f1f5f9;
+  --ndos-muted:    #94a3b8;
+  --ndos-blue:     #3b82f6;
+  --ndos-green:    #10b981;
+  --ndos-yellow:   #f59e0b;
+  --ndos-red:      #ef4444;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  background: var(--ndos-bg);
+  color: var(--ndos-text);
+  font-family: 'Inter', system-ui, sans-serif;
+}
+
+/* Scrollbar personalizado */
+::-webkit-scrollbar       { width: 4px; height: 4px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--ndos-border); border-radius: 2px; }
+
+/* Cesium canvas */
+.cesium-widget { width: 100% !important; height: 100% !important; }
+.cesium-widget canvas { width: 100% !important; height: 100% !important; }
+
+/* Ocultar créditos de Cesium en dev */
+.cesium-widget-credits { display: none !important; }

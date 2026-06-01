@@ -1,0 +1,74 @@
+version: "3.9"
+
+services:
+  # ─── Base de Datos PostgreSQL + PostGIS ───────────────────────────────────
+  db:
+    image: postgis/postgis:15-3.3
+    container_name: ndos_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ndos
+      POSTGRES_USER: ndos_user
+      POSTGRES_PASSWORD: ndos_secret
+    volumes:
+      - ndos_pgdata:/var/lib/postgresql/data
+      - ./docker/init.sql:/docker-entrypoint-initdb.d/init.sql
+    ports:
+      - "5432:5432"
+    networks:
+      - ndos_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ndos_user -d ndos"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ─── Backend FastAPI ──────────────────────────────────────────────────────
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: ndos_backend
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql+asyncpg://ndos_user:ndos_secret@db:5432/ndos
+      SECRET_KEY: "ndos-spsc-2022-gmt-17022006"
+      ALGORITHM: HS256
+      ACCESS_TOKEN_EXPIRE_MINUTES: 480
+      UPLOAD_DIR: /app/uploads
+      CORS_ORIGINS: "http://localhost:3000"
+    volumes:
+      - ndos_uploads:/app/uploads
+      - ./backend:/app
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - ndos_net
+
+  # ─── Frontend Next.js ─────────────────────────────────────────────────────
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: ndos_frontend
+    restart: unless-stopped
+    environment:
+      NEXT_PUBLIC_API_URL: http://localhost:8000
+      NEXT_PUBLIC_CESIUM_TOKEN: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJqdGkiOiI4Y2RhZjNhYi1kNmYxLTRiZTUtYjVjNS04MmExNzhjOGQ0YmYiLCJpZCI6NDM4NzU5LCJzdWIiOiJSYWlSOS0wIiwiaXNzIjoiaHR0cHM6Ly9hcGkuY2VzaXVtLmNvbSIsImF1ZCI6Ik5ET3NNIiwiaWF0IjoxNzgwMjc4MjgxfQ.mupt1NpP10hxL1I3YJ0NK2rUR3nJTOum_eE3VrBPniY"
+    ports:
+      - "3000:3000"
+    depends_on:
+      - backend
+    networks:
+      - ndos_net
+
+volumes:
+  ndos_pgdata:
+  ndos_uploads:
+
+networks:
+  ndos_net:
+    driver: bridge
