@@ -1,16 +1,13 @@
 "use client";
 /**
- * NDOS — Mapa 3D Interactivo con CesiumJS + Resium
- * Visualiza nodos, enlaces y fibra sobre terreno 3D.
+ * NDOS — Mapa de Red (Placeholder)
+ * Vista SVG interactiva de nodos mientras se integra CesiumJS.
+ * Muestra nodos como círculos con enlaces entre ellos.
  */
-import { useEffect, useRef, useState } from "react";
+import { useState, useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ndosApi } from "@/lib/api";
 import { useMapStore } from "@/store/ndos.store";
-
-// CesiumJS se carga dinámicamente para evitar SSR
-let Cesium: any;
-let CesiumViewer: any;
 
 const NODE_COLORS: Record<string, string> = {
   site:          "#34d399",
@@ -23,7 +20,6 @@ const NODE_COLORS: Record<string, string> = {
   onu:           "#fbbf24",
   server:        "#94a3b8",
   nap_box:       "#fb923c",
-  odf:           "#f97316",
   backbone:      "#f87171",
   client_corp:   "#e879f9",
   camera:        "#22d3ee",
@@ -32,185 +28,169 @@ const NODE_COLORS: Record<string, string> = {
   other:         "#cbd5e1",
 };
 
-const LINK_COLORS: Record<string, string> = {
-  fiber:    "#f59e0b",
-  wireless: "#60a5fa",
-  backbone: "#f87171",
-  copper:   "#a78bfa",
-  secondary:"#94a3b8",
-};
+// Posiciones fijas para demo cuando no hay coords GPS
+function pseudoPos(id: string, index: number, total: number) {
+  const angle = (index / total) * 2 * Math.PI;
+  const r = 160 + (id.charCodeAt(0) % 60);
+  return {
+    x: 400 + r * Math.cos(angle),
+    y: 300 + r * Math.sin(angle),
+  };
+}
 
 export default function NdosMap() {
-  const viewerRef = useRef<HTMLDivElement>(null);
-  const cesiumViewer = useRef<any>(null);
   const { selectNode, layers, searchQuery } = useMapStore();
-  const [cesiumReady, setCesiumReady] = useState(false);
 
-  // Datos del backend
-  const { data: nodes } = useQuery({
+  const { data: nodes = [] } = useQuery({
     queryKey: ["nodes"],
-    queryFn: () => ndosApi.getNodes({ limit: 2000 }).then((r) => r.data),
+    queryFn: () => ndosApi.getNodes({ limit: 200 }).then((r) => r.data),
     refetchInterval: 60_000,
   });
 
-  const { data: links } = useQuery({
+  const { data: links = [] } = useQuery({
     queryKey: ["links"],
     queryFn: () => ndosApi.getLinks().then((r) => r.data),
   });
 
-  // Inicializar Cesium
-  useEffect(() => {
-    if (!viewerRef.current || cesiumViewer.current) return;
+  const [hoveredId, setHoveredId] = useState<string | null>(null);
 
-    const initCesium = async () => {
-      const cesiumModule = await import("cesium");
-      Cesium = cesiumModule;
+  const activeLayers = layers.filter((l) => l.enabled).map((l) => l.id);
+  const filter = searchQuery.toLowerCase();
 
-      Cesium.Ion.defaultAccessToken =
-        process.env.NEXT_PUBLIC_CESIUM_TOKEN || "";
+  const visibleNodes = nodes.filter((n: any) => {
+    if (filter && !n.name.toLowerCase().includes(filter)) return false;
+    if ((n.type === "site" || n.type === "tower") && !activeLayers.includes("sites")) return false;
+    if (n.type === "client_corp" && !activeLayers.includes("clients")) return false;
+    return true;
+  });
 
-      const viewer = new Cesium.Viewer(viewerRef.current, {
-        terrainProvider: await Cesium.createWorldTerrainAsync(),
-        animation: false,
-        baseLayerPicker: false,
-        fullscreenButton: false,
-        geocoder: false,
-        homeButton: false,
-        infoBox: false,
-        sceneModePicker: false,
-        selectionIndicator: false,
-        timeline: false,
-        navigationHelpButton: false,
-        skyAtmosphere: new Cesium.SkyAtmosphere(),
+  // Mapa de posiciones
+  const posMap = new Map<string, { x: number; y: number }>();
+  visibleNodes.forEach((n: any, i: number) => {
+    if (n.lat && n.lng) {
+      // Proyección simple lat/lng → pantalla
+      posMap.set(n.id, {
+        x: 100 + ((n.lng + 180) / 360) * 600,
+        y: 100 + ((90 - n.lat) / 180) * 400,
       });
+    } else {
+      posMap.set(n.id, pseudoPos(n.id, i, visibleNodes.length));
+    }
+  });
 
-      // Tema oscuro
-      viewer.scene.backgroundColor = Cesium.Color.fromCssColorString("#0f172a");
-      viewer.scene.globe.baseColor = Cesium.Color.fromCssColorString("#1e293b");
-      viewer.scene.globe.enableLighting = true;
-
-      cesiumViewer.current = viewer;
-      CesiumViewer = viewer;
-      setCesiumReady(true);
-
-      // Clic en entidad
-      viewer.screenSpaceEventHandler.setInputAction((event: any) => {
-        const picked = viewer.scene.pick(event.position);
-        if (Cesium.defined(picked) && picked.id?.properties?.nodeId) {
-          selectNode(picked.id.properties.nodeId.getValue());
-        }
-      }, Cesium.ScreenSpaceEventType.LEFT_CLICK);
-    };
-
-    initCesium();
-    return () => cesiumViewer.current?.destroy();
-  }, []);
-
-  // Renderizar nodos
-  useEffect(() => {
-    if (!cesiumReady || !nodes || !Cesium || !CesiumViewer) return;
-
-    // Limpiar entidades anteriores
-    CesiumViewer.entities.removeAll();
-
-    const activeLayers = layers.filter((l) => l.enabled).map((l) => l.id);
-    const filter = searchQuery.toLowerCase();
-
-    nodes
-      .filter((n: any) => {
-        if (filter && !n.name.toLowerCase().includes(filter)) return false;
-        if (n.type === "site" || n.type === "tower") return activeLayers.includes("sites");
-        if (n.type === "client_corp") return activeLayers.includes("clients");
-        return true;
-      })
-      .forEach((node: any) => {
-        if (!node.lat || !node.lng) return;
-
-        const color = Cesium.Color.fromCssColorString(
-          NODE_COLORS[node.type] || "#cbd5e1"
-        );
-
-        CesiumViewer.entities.add({
-          position: Cesium.Cartesian3.fromDegrees(
-            node.lng,
-            node.lat,
-            (node.altitude_m || 0) + 10
-          ),
-          point: {
-            pixelSize: 14,
-            color,
-            outlineColor: Cesium.Color.WHITE,
-            outlineWidth: 2,
-            heightReference: Cesium.HeightReference.RELATIVE_TO_GROUND,
-            scaleByDistance: new Cesium.NearFarScalar(100, 2, 5_000_000, 0.5),
-          },
-          label: {
-            text: node.name,
-            font: "12px Arial",
-            fillColor: Cesium.Color.WHITE,
-            outlineColor: Cesium.Color.BLACK,
-            outlineWidth: 2,
-            style: Cesium.LabelStyle.FILL_AND_OUTLINE,
-            pixelOffset: new Cesium.Cartesian2(0, -22),
-            heightReference: Cesium.HeightReference.RELATIVE_TO_GROUND,
-            distanceDisplayCondition: new Cesium.DistanceDisplayCondition(0, 50_000),
-          },
-          properties: {
-            nodeId: node.id,
-            nodeType: node.type,
-          },
-        });
-      });
-  }, [nodes, cesiumReady, layers, searchQuery]);
-
-  // Renderizar enlaces
-  useEffect(() => {
-    if (!cesiumReady || !links || !nodes || !Cesium || !CesiumViewer) return;
-
-    const nodeMap = new Map(nodes.map((n: any) => [n.id, n]));
-    const activeLayers = layers.filter((l) => l.enabled).map((l) => l.id);
-
-    links
-      .filter((l: any) => activeLayers.includes(l.type))
-      .forEach((link: any) => {
-        const a = nodeMap.get(link.node_a_id);
-        const b = nodeMap.get(link.node_b_id);
-        if (!a?.lat || !b?.lat) return;
-
-        const color = Cesium.Color.fromCssColorString(
-          LINK_COLORS[link.type] || "#94a3b8"
-        ).withAlpha(0.75);
-
-        CesiumViewer.entities.add({
-          polyline: {
-            positions: Cesium.Cartesian3.fromDegreesArrayHeights([
-              a.lng, a.lat, (a.altitude_m || 0) + 10,
-              b.lng, b.lat, (b.altitude_m || 0) + 10,
-            ]),
-            width: link.type === "backbone" ? 4 : 2,
-            material: new Cesium.PolylineGlowMaterialProperty({
-              glowPower: 0.2,
-              color,
-            }),
-          },
-        });
-      });
-  }, [links, nodes, cesiumReady, layers]);
+  const LINK_COLORS: Record<string, string> = {
+    fiber:    "#f59e0b",
+    wireless: "#60a5fa",
+    backbone: "#f87171",
+    copper:   "#a78bfa",
+    secondary:"#94a3b8",
+  };
 
   return (
-    <div className="relative w-full h-full">
-      {/* Contenedor Cesium */}
-      <div ref={viewerRef} className="w-full h-full" />
+    <div className="relative w-full h-full bg-slate-950 overflow-hidden">
+      {/* Grid de fondo */}
+      <svg className="absolute inset-0 w-full h-full opacity-10" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+            <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#475569" strokeWidth="0.5"/>
+          </pattern>
+        </defs>
+        <rect width="100%" height="100%" fill="url(#grid)" />
+      </svg>
 
-      {/* Overlay de carga */}
-      {!cesiumReady && (
-        <div className="absolute inset-0 flex items-center justify-center bg-slate-900">
-          <div className="text-center">
-            <div className="w-12 h-12 border-4 border-blue-500 border-t-transparent rounded-full animate-spin mx-auto mb-4" />
-            <p className="text-slate-300 text-sm">Cargando mapa 3D…</p>
-          </div>
-        </div>
-      )}
+      {/* SVG principal del mapa */}
+      <svg
+        className="absolute inset-0 w-full h-full"
+        viewBox="0 0 800 600"
+        xmlns="http://www.w3.org/2000/svg"
+      >
+        {/* Enlaces */}
+        {links
+          .filter((l: any) => activeLayers.includes(l.type))
+          .map((link: any) => {
+            const a = posMap.get(link.node_a_id);
+            const b = posMap.get(link.node_b_id);
+            if (!a || !b) return null;
+            return (
+              <line
+                key={link.id}
+                x1={a.x} y1={a.y}
+                x2={b.x} y2={b.y}
+                stroke={LINK_COLORS[link.type] || "#94a3b8"}
+                strokeWidth={link.type === "backbone" ? 2.5 : 1.5}
+                strokeOpacity={0.6}
+                strokeDasharray={link.type === "wireless" ? "6 4" : undefined}
+              />
+            );
+          })}
+
+        {/* Nodos */}
+        {visibleNodes.map((node: any) => {
+          const pos = posMap.get(node.id);
+          if (!pos) return null;
+          const color = NODE_COLORS[node.type] || "#cbd5e1";
+          const isHovered = hoveredId === node.id;
+          const r = isHovered ? 10 : 7;
+
+          return (
+            <g
+              key={node.id}
+              style={{ cursor: "pointer" }}
+              onClick={() => selectNode(node.id)}
+              onMouseEnter={() => setHoveredId(node.id)}
+              onMouseLeave={() => setHoveredId(null)}
+            >
+              {/* Halo al hover */}
+              {isHovered && (
+                <circle cx={pos.x} cy={pos.y} r={16} fill={color} opacity={0.15} />
+              )}
+              {/* Círculo principal */}
+              <circle
+                cx={pos.x} cy={pos.y} r={r}
+                fill={color}
+                stroke="#0f172a"
+                strokeWidth={1.5}
+                opacity={node.status === "inactive" ? 0.4 : 1}
+              />
+              {/* Indicador de falla */}
+              {node.status === "failure" && (
+                <circle cx={pos.x + 6} cy={pos.y - 6} r={3} fill="#ef4444" stroke="#0f172a" strokeWidth={1} />
+              )}
+              {/* Etiqueta */}
+              <text
+                x={pos.x}
+                y={pos.y + 18}
+                textAnchor="middle"
+                fill="white"
+                fontSize={isHovered ? 11 : 9}
+                fontFamily="Arial, sans-serif"
+                opacity={isHovered ? 1 : 0.7}
+                style={{ pointerEvents: "none", userSelect: "none" }}
+              >
+                {node.name.length > 14 ? node.name.slice(0, 13) + "…" : node.name}
+              </text>
+            </g>
+          );
+        })}
+
+        {/* Mensaje cuando no hay nodos */}
+        {visibleNodes.length === 0 && (
+          <g>
+            <text x="400" y="280" textAnchor="middle" fill="#475569" fontSize="16" fontFamily="Arial">
+              Sin nodos registrados
+            </text>
+            <text x="400" y="305" textAnchor="middle" fill="#334155" fontSize="12" fontFamily="Arial">
+              Agrega nodos desde el módulo Nodos →
+            </text>
+          </g>
+        )}
+      </svg>
+
+      {/* Badge de info */}
+      <div className="absolute bottom-4 left-72 bg-slate-900/80 backdrop-blur border border-slate-700/50 rounded-lg px-3 py-1.5 text-xs text-slate-400">
+        {visibleNodes.length} nodos · {links.length} enlaces
+        <span className="ml-3 text-slate-600">Vista esquemática — Cesium 3D disponible con token</span>
+      </div>
     </div>
   );
 }
